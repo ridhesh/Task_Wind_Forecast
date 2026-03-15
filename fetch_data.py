@@ -3,7 +3,7 @@ import pandas as pd
 import datetime
 import time
 
-def fetch_chunked(endpoint, start_date, end_date, extra_params=None):
+def fetch_chunked(endpoint, start_date, end_date, from_param="settlementDateFrom", to_param="settlementDateTo", date_format="%Y-%m-%d", extra_params=None):
     base_url = f"https://data.elexon.co.uk/bmrs/api/v1/datasets/{endpoint}"
     dates = pd.date_range(start=start_date, end=end_date, freq='7D').tolist()
     if pd.to_datetime(end_date) not in dates:
@@ -12,19 +12,22 @@ def fetch_chunked(endpoint, start_date, end_date, extra_params=None):
     all_data = []
     
     for i in range(len(dates)-1):
-        d_from = dates[i].strftime('%Y-%m-%d')
-        # to make it exclusive if needed, but the API says 'inclusive'.
-        d_to = (dates[i+1] - pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+        # Calculate d_to as 7 days after d_from, but minus 1 second to avoid inclusive 8-day error
+        d_val_from = dates[i]
+        d_val_to = dates[i+1] - pd.Timedelta(seconds=1)
         
-        # for the last chunk, make sure d_to goes exactly to end_date
-        if i == len(dates) - 2:
-            d_to = dates[i+1].strftime('%Y-%m-%d')
-            
+        # Ensure we don't go past the global end_date
+        if d_val_to > pd.to_datetime(end_date) + pd.Timedelta(days=1):
+             d_val_to = pd.to_datetime(end_date) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
+
+        d_from = d_val_from.strftime(date_format)
+        d_to = d_val_to.strftime(date_format)
+        
         print(f"Fetching {endpoint} from {d_from} to {d_to}...")
         
         params = {
-            "settlementDateFrom": d_from,
-            "settlementDateTo": d_to
+            from_param: d_from,
+            to_param: d_to
         }
         if extra_params:
             params.update(extra_params)
@@ -33,6 +36,10 @@ def fetch_chunked(endpoint, start_date, end_date, extra_params=None):
         while True:
             try:
                 response = requests.get(url, params=params)
+                if response.status_code == 400:
+                    print(f"Bad Request for {endpoint}. Params: {params}")
+                    print(response.text)
+                    break
                 response.raise_for_status()
                 data = response.json()
                 items = data.get("data", [])
@@ -52,10 +59,6 @@ def fetch_chunked(endpoint, start_date, end_date, extra_params=None):
                     break
             except Exception as e:
                 print(f"Error fetching {endpoint}:", e)
-                try:
-                    print(response.text)
-                except:
-                    pass
                 break
                 
         time.sleep(1) # wait between chunks
@@ -63,7 +66,8 @@ def fetch_chunked(endpoint, start_date, end_date, extra_params=None):
     return pd.DataFrame(all_data)
 
 if __name__ == "__main__":
-    df_actual = fetch_chunked("FUELHH", "2024-01-01", "2024-01-31", extra_params={"fuelType": "WIND"})
+    # Fetching Jan 2024 (Inclusive of the full month)
+    df_actual = fetch_chunked("FUELHH", "2024-01-01", "2024-02-01", extra_params={"fuelType": "WIND"})
     print(f"Total FUELHH records: {len(df_actual)}")
     
     if not df_actual.empty:
@@ -73,7 +77,10 @@ if __name__ == "__main__":
         df_actual.to_csv("actual_generation.csv", index=False)
         print("Saved actual_generation.csv")
 
-    df_forecast = fetch_chunked("WINDFOR", "2024-01-01", "2024-01-31")
+    df_forecast = fetch_chunked("WINDFOR", "2023-12-30", "2024-02-01", 
+                                from_param="publishDateTimeFrom", 
+                                to_param="publishDateTimeTo",
+                                date_format="%Y-%m-%dT%H:%M:%SZ")
     print(f"Total WINDFOR records: {len(df_forecast)}")
     
     if not df_forecast.empty:
